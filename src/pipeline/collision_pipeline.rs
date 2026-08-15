@@ -97,7 +97,13 @@ impl CollisionPipeline {
             );
         }
 
-        narrow_phase.register_pairs(None, colliders, bodies, &self.broad_phase_events, events);
+        narrow_phase.register_pairs(
+            Some(&mut *islands),
+            colliders,
+            bodies,
+            &self.broad_phase_events,
+            events,
+        );
         narrow_phase.compute_contacts(
             prediction_distance,
             0.0,
