@@ -123,30 +123,51 @@ impl NarrowPhase {
         }
     }
 
-    /// Marks the persistent solver contact graph for a from-scratch rebuild when the
-    /// last contact update changed pairs that nothing has reconciled into it.
+    /// Hands the last contact update's unreconciled edges to the next maintenance pass,
+    /// for **both** persistent structures [`Self::maintain_solver_contact_graph`] keeps.
     ///
-    /// [`Self::maintain_solver_contact_graph`] is called from exactly one place --
-    /// `PhysicsPipeline`'s solve -- but `CollisionPipeline::step` runs a contact update
-    /// too: it recomputes manifolds and rewrites [`Self::pair_solver_hints`], then leaves
-    /// [`Self::solver_graph_dirty`] holding the edges it changed. That list is scratch for
-    /// *one* update: the next `compute_contacts` overwrites it rather than merging into
-    /// it, so those edges are never reconciled and the graph keeps entries for manifolds
-    /// that have since lost all their contact points. A pipeline that runs a detect-only
-    /// pass after a physics step -- to bring the manifolds up to date with the
-    /// post-integration poses -- hits this on the first contact it drops that way: a
-    /// `debug_assert` in [`Self::debug_validate_solver_graph`] in debug, and an
-    /// out-of-bounds read of a manifold's first contact point in the constraint builder
-    /// in release.
+    /// That method is called from exactly one place -- `PhysicsPipeline`'s solve -- but
+    /// `CollisionPipeline::step` runs a contact update too: it recomputes manifolds and
+    /// rewrites [`Self::pair_solver_hints`], then leaves [`Self::solver_graph_dirty`]
+    /// holding the edges it changed. That list is scratch for *one* update: the next
+    /// `compute_contacts` overwrites it rather than merging into it, so those edges are
+    /// never reconciled. A pipeline that runs a detect-only pass after a physics step --
+    /// to bring the manifolds up to date with the post-integration poses -- hits this on
+    /// the first contact it drops that way, and both structures go stale:
     ///
-    /// Invalidating is deliberately conservative -- the alternative, merging the dirty
-    /// lists across updates, would have to mirror every edge-index swap-remove between
-    /// them, and `solver_graph_dirty` is not mirrored anywhere. The empty-list gate keeps
-    /// the cost proportional to actual change: a pass that updated no pair leaves the
-    /// incremental path intact.
+    /// 1. The **solver contact graph** keeps entries for manifolds that have since lost
+    ///    all their contact points: a `debug_assert` in
+    ///    [`Self::debug_validate_solver_graph`] in debug, and an out-of-bounds read of a
+    ///    manifold's first contact point in the constraint builder in release. Cleared
+    ///    by dropping [`Self::solver_graph_valid`].
+    /// 2. The **force-event pair list** ([`Self::force_event_pairs`] and its back-ref
+    ///    mirror [`Self::force_event_pos`]) orphans the same edges. Its reconcile block
+    ///    walks the very same dirty list, and it is gated on its own
+    ///    [`Self::force_list_valid`] flag -- which dropping `solver_graph_valid` does not
+    ///    clear, and which a full rebuild does not rebuild. Caught by
+    ///    [`Self::debug_validate_force_event_pairs`].
+    ///
+    /// The two are repaired through different channels because their reconcilers have
+    /// different tolerances. The solver graph drives bucket writes off `graph_pos`
+    /// back-refs, so a stale edge index is not merely useless but harmful -- hence the
+    /// blunt invalidate-and-rebuild, rather than merging the dirty lists across updates,
+    /// which would have to mirror every edge-index swap-remove between them (and
+    /// `solver_graph_dirty` is mirrored nowhere). [`Self::reconcile_force_event_pair`] has
+    /// no such problem: it documents itself as an idempotent true-up that skips
+    /// out-of-range ids and harmlessly re-reconciles whatever pair a swap-remove moved
+    /// into a stale slot. So the force list takes the precise repair --
+    /// [`Self::force_event_flagged`], the existing "reconcile these edges next
+    /// maintenance" channel, which `maintain` drains and clears -- instead of
+    /// `force_list_valid = false`, which is also correct but forces an O(num_edges)
+    /// rescan on exactly the cadence this gate exists to avoid.
+    ///
+    /// The empty-list gate keeps the cost proportional to actual change: a pass that
+    /// updated no pair leaves both incremental paths intact.
     pub(crate) fn invalidate_solver_contact_graph_if_dirty(&mut self) {
         if !self.solver_graph_dirty.is_empty() {
             self.solver_graph_valid = false;
+            self.force_event_flagged
+                .extend_from_slice(&self.solver_graph_dirty);
         }
     }
 
