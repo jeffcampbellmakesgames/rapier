@@ -118,6 +118,12 @@ impl CollisionPipeline {
             hooks,
             events,
         );
+        // This pass just mutated the manifolds and the per-pair solver hints, but only
+        // `PhysicsPipeline` maintains the persistent solver contact graph -- and the
+        // dirty list this pass leaves behind is overwritten, not merged, by the next
+        // contact update. Hand the debt to the next maintenance pass instead of
+        // dropping it. See `NarrowPhase::invalidate_solver_contact_graph_if_dirty`.
+        narrow_phase.invalidate_solver_contact_graph_if_dirty();
         narrow_phase.compute_intersections(
             islands,
             bodies,

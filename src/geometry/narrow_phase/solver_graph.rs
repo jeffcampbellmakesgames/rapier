@@ -123,6 +123,33 @@ impl NarrowPhase {
         }
     }
 
+    /// Marks the persistent solver contact graph for a from-scratch rebuild when the
+    /// last contact update changed pairs that nothing has reconciled into it.
+    ///
+    /// [`Self::maintain_solver_contact_graph`] is called from exactly one place --
+    /// `PhysicsPipeline`'s solve -- but `CollisionPipeline::step` runs a contact update
+    /// too: it recomputes manifolds and rewrites [`Self::pair_solver_hints`], then leaves
+    /// [`Self::solver_graph_dirty`] holding the edges it changed. That list is scratch for
+    /// *one* update: the next `compute_contacts` overwrites it rather than merging into
+    /// it, so those edges are never reconciled and the graph keeps entries for manifolds
+    /// that have since lost all their contact points. A pipeline that runs a detect-only
+    /// pass after a physics step -- to bring the manifolds up to date with the
+    /// post-integration poses -- hits this on the first contact it drops that way: a
+    /// `debug_assert` in [`Self::debug_validate_solver_graph`] in debug, and an
+    /// out-of-bounds read of a manifold's first contact point in the constraint builder
+    /// in release.
+    ///
+    /// Invalidating is deliberately conservative -- the alternative, merging the dirty
+    /// lists across updates, would have to mirror every edge-index swap-remove between
+    /// them, and `solver_graph_dirty` is not mirrored anywhere. The empty-list gate keeps
+    /// the cost proportional to actual change: a pass that updated no pair leaves the
+    /// incremental path intact.
+    pub(crate) fn invalidate_solver_contact_graph_if_dirty(&mut self) {
+        if !self.solver_graph_dirty.is_empty() {
+            self.solver_graph_valid = false;
+        }
+    }
+
     /// Maintains the persistent per-color [`SolverContactGraph`]:
     /// full rebuild when the awake set shifts (epoch bump),
     /// else only this step's fully-updated pairs reconcile — unchanged manifolds keep their slots.
